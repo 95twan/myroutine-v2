@@ -286,7 +286,7 @@ spring:
 |---|---|---|
 | `topic` | 보낼 토픽 이름. 발행 모듈의 상수(`ShopTopics.SHOP_OPENED`) | `topic` |
 | `aggregateType` | 변경된 대상의 종류를 나타내는 문자열(`"SHOP"`). 조회·로그용 | `aggregate_type` |
-| `aggregateId` | 변경된 대상의 ID. Kafka 키가 되어 같은 대상의 이벤트 순서를 지킨다 | `aggregate_id` |
+| `aggregateId` | 변경된 대상의 ID. Kafka 키가 되어 같은 대상의 이벤트가 같은 파티션에 들어간다. 평소에는 발행 순서대로 소비되지만 발행 실패에서는 바뀐다([알려진 문제](../known-issues.md) 2.1) | `aggregate_id` |
 | `event` | 이벤트 record(`ShopOpenedEvent`). 필드만 JSON이 된다 | `payload`, 클래스 이름(`event.getClass().getSimpleName()`)이 `event_type` |
 
 순서
@@ -321,7 +321,7 @@ RETURNING id, aggregate_id, event_type, topic, payload, trace_id, attempts, crea
 5. 3~4가 성공한 건수를 반환
 - 시각은 다른 job과 같이 앱 `Clock`에서 얻는다: `OffsetDateTime.ofInstant(Instant.now(clock), ZoneOffset.UTC)`를 파라미터로 넘긴다. 1·2는 `relayOnce()` 시작에서 얻은 값 하나를 쓰고, 4는 Kafka 응답을 기다린 뒤라서 기록하기 직전에 다시 얻는다. `OutboxPublisher`의 INSERT도 같은 `Clock`이라 한 컬럼을 두 시계로 쓰지 않는다. 릴레이는 `JobRunner`의 advisory lock으로 한 번에 한 서버만 돌아 서버 간 시계 차이로 리스를 겨루는 일이 없다.
 - 3의 발행이 성공했는데 4의 기록 전에 서버가 죽으면 행이 `PROCESSING`으로 남았다가 리스(30초)가 지나 1번에서 회수되어 **다시 발행된다**. 같은 `eventId`로 두 번 가므로 consumer가 `eventId`로 중복을 걸러야 한다(3-2). 이것이 "리뷰 때 물어볼 것"의 첫 질문이다.
-- Kafka가 멈춰 있으면 한 호출이 붙잡히는 시간은 실패한 한 행의 대기뿐이라 리스 30초 안에 끝난다(보통 `get`의 5초. 프로듀서가 토픽 메타데이터를 한 번도 못 받은 상태면 `send`가 `max.block.ms` 5초까지 먼저 막혀 최대 약 10초). 실패한 행은 10초 뒤로 미뤄지므로 다음 호출은 그 행을 건너뛰고 그 뒤의 행부터 시도한다. 장애가 길면 오래된 행부터 실패가 쌓여 `DEAD`가 될 수 있다(10번 실패 규칙은 그대로다). 릴레이가 한 개이고 `fixedDelay`라 호출이 겹치지 않는다.
+- Kafka가 멈춰 있으면 한 호출이 붙잡히는 시간은 실패한 한 행의 대기뿐이라 리스 30초 안에 끝난다(보통 `get`의 5초. 프로듀서가 토픽 메타데이터를 한 번도 못 받은 상태면 `send`가 `max.block.ms` 5초까지 먼저 막혀 최대 약 10초). 실패한 행은 10초 뒤로 미뤄지므로 다음 호출은 그 행을 건너뛰고 그 뒤의 행부터 시도한다(같은 키면 뒤 행이 먼저 나가 순서가 바뀐다). 장애가 길면 오래된 행부터 실패가 쌓여 약 3분 만에 `DEAD`가 된다(10번 실패 규칙은 그대로다. [알려진 문제](../known-issues.md) 2.1). 릴레이가 한 개이고 `fixedDelay`라 호출이 겹치지 않는다.
 
 **`EventEnvelopes`** (`@Component`, 의존성 `ObjectMapper`)
 - `<T> TypedEnvelope<T> parse(String json, Class<T> payloadType)` → `record TypedEnvelope<T>(EventEnvelope envelope, T payload)`. 사용: `TypedEnvelope<ShopOpenedEvent> typed = envelopes.parse(message, ShopOpenedEvent.class);` 뒤에 `typed.envelope()`(봉투), `typed.payload()`(이벤트 record)를 쓴다.
